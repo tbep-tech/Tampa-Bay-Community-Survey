@@ -1,4 +1,5 @@
 library(tidyverse)
+library(ggforce)
 
 
 ################## TARGET POPULATION ##################
@@ -443,15 +444,19 @@ raked2026 <- rake_wave(qual2026)
 
 # Check the weights
 
-weight_check <- function(raked) {
-  w <- weights(raked)
-  tibble(n     = length(w),
-         min   = min(w),
-         max   = max(w),
-         mean  = mean(w),
-         n_eff = sum(w)^2 / sum(w^2))
+weight_check <- function(raked, prop = 0.5, z = 1.96) {
+  w     <- weights(raked)
+  n     <- length(w)
+  n_eff <- sum(w)^2 / sum(w^2)
+  tibble(n         = n,
+         min       = min(w),
+         max       = max(w),
+         mean      = mean(w),
+         n_eff     = n_eff,
+         deff      = n / n_eff,                                  # design effect from weighting
+         moe_unwtd = z * sqrt(prop * (1 - prop) / n) * 100,      # margin of error in points, ignoring weights
+         moe_wtd   = z * sqrt(prop * (1 - prop) / n_eff) * 100)  # margin of error in points, accounting for weights
 }
-
 weight_check(raked2024)
 weight_check(raked2026)
 
@@ -467,7 +472,29 @@ svytable(~ZIP_AGG,   raked2026, round = TRUE)
 #raked2026 <- trimWeights(raked2026, lower = 0.2, upper = 5, strict = TRUE)
 
 
-################### CREATED WEIGHTED TEMPORAL DATASET ###########################
+# Record raking results
+
+weight2024 <- weight_check(raked2024) %>%
+  as.data.frame() %>%
+  mutate(wave = "2024") %>%
+  relocate(wave, .before = "n")
+weight2026 <- weight_check(raked2026) %>%
+  as.data.frame() %>%
+  mutate(wave = "2026") %>%
+  relocate(wave, .before = "n")
+
+sampleweights <- rbind(weight2024, weight2026)
+
+# Add margin of error for a difference between waves (95% confidence, p = 0.5)
+moe_diff <- 1.96 * sqrt(0.25 / sampleweights$n_eff[1] + 0.25 / sampleweights$n_eff[2]) * 100
+sampleweights$moe_diff <- moe_diff
+
+#write.csv(sampleweights, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/sampleweights.csv', row.names = FALSE)
+
+
+
+
+################### CREATE WEIGHTED TEMPORAL DATASET ###########################
 
 qual2024$WEIGHT <- weights(raked2024)
 qual2026$WEIGHT <- weights(raked2026)
@@ -493,7 +520,165 @@ quant <- bind_rows(quant2024, quant2026) %>%
   relocate(WAVE, .after = ResponseId)
 
 
-write.csv(quant, file = "tbcs-trends/temporal_data/tbcs_quant_2024-2026.csv", row.names = FALSE)
-write.csv(qual, file = "tbcs-trends/temporal_data/tbcs_qual_2024-2026.csv", row.names = FALSE)
+#write.csv(quant, file = "tbcs-trends/temporal_data/tbcs_quant_2024-2026.csv", row.names = FALSE)
+#write.csv(qual, file = "tbcs-trends/temporal_data/tbcs_qual_2024-2026.csv", row.names = FALSE)
+
+
+
+
+################### FOR REPORTING ###########################
+
+
+######### * 2024 VS. 2026 DEMOGRAPHIC REPRESENTATION ######### 
+
+demo_vars <- c(AGE = "Age", GENDER = "Gender", RACE = "Race and ethnicity",
+               EDUCATION = "Education", HHINCOME = "Household income",
+               EMPLOYED = "Employment", PROPERTY = "Dwelling",
+               OWNERSHIP = "Home ownership", YEARS = "Years in Tampa Bay",
+               POLITICS = "Political views")
+weighted_on <- c("AGE", "GENDER", "RACE")
+
+compare_years <- function(var) {
+  x <- bind_rows(select(qual2024, WAVE, val = all_of(var)),
+                 select(qual2026, WAVE, val = all_of(var))) %>%
+    filter(!is.na(val), val != "")
+  tab  <- table(x$val, x$WAVE)
+  test <- suppressWarnings(chisq.test(tab))
+  pct  <- prop.table(tab, 2) * 100
+  gap  <- pct[, "2026"] - pct[, "2024"]
+  i    <- which.max(abs(gap))
+  tibble(var       = var,
+         Variable  = demo_vars[[var]],
+         Weighted  = if_else(var %in% weighted_on, "Yes", "No"),
+         Largest_gap_category = names(gap)[i],
+         Largest_gap = round(gap[i], 1),
+         Cramers_V = round(sqrt(test$statistic / (sum(tab) * (min(dim(tab)) - 1))), 2),
+         p_value   = signif(test$p.value, 2))
+}
+
+demo_compare <- map_dfr(names(demo_vars), compare_years) %>%
+  arrange(desc(abs(Largest_gap)))
+demo_compare
+
+#write.csv(demo_compare, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/demo_compare.csv', row.names = FALSE)
+
+ggplot(demo_compare,
+       aes(x = abs(Largest_gap), y = fct_reorder(Variable, abs(Largest_gap)),
+           fill = Weighted)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = paste0(Largest_gap_category, " (",
+                               if_else(Largest_gap > 0, "+", ""), Largest_gap, ")")),
+            hjust = -0.05, size = 3.3) +
+  geom_vline(xintercept = 4.9, linetype = "dashed") +
+  scale_fill_manual(values = c(Yes = "#d95f02", No = "grey65"),
+                    name = "Used in weighting") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.45))) +
+  labs(x = "Largest change in any category, 2024 to 2026 (percentage points)",
+       y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank(),
+        panel.grid.minor = element_blank(),
+        legend.position = "top")
+
+
+
+######### * TARGET VS. WAVE REPRESENTATION ######### 
+
+comp_table <- function(var, margin) {
+  target <- margin %>%
+    mutate(Target = round(Population / sum(Population) * 100, 1)) %>%
+    select(all_of(var), Target)
+  s24 <- qual2024 %>% count(.data[[var]]) %>% mutate(`2024 sample` = round(n / sum(n) * 100, 1)) %>% select(-n)
+  s26 <- qual2026 %>% count(.data[[var]]) %>% mutate(`2026 sample` = round(n / sum(n) * 100, 1)) %>% select(-n)
+  target %>% left_join(s24, by = var) %>% left_join(s26, by = var) %>%
+    rename(Category = all_of(var)) %>% mutate(Variable = var, .before = 1)
+}
+
+composition <- bind_rows(
+  comp_table("ZIP_AGG",   margin_area),
+  comp_table("GENDERAGE", margin_genderage),
+  comp_table("RACE_CAT",  margin_race)) %>%
+  as.data.frame()
+
+#write.csv(composition, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/target_compare.csv', row.names = FALSE)
+
+
+comp_diff <- composition %>%
+  mutate(
+    Variable = recode(Variable,
+                      ZIP_AGG   = "Area (zip code prefix)",
+                      GENDERAGE = "Gender and age",
+                      RACE_CAT  = "Race and ethnicity"),
+    Category = Category %>%
+      str_replace("Female \\| ", "Women, ") %>%
+      str_replace("Male \\| ", "Men, ") %>%
+      str_replace("(\\d+) - (\\d+)", "\\1–\\2"),
+    Label = paste0(Category, " (", sprintf("%.1f", Target), "%)"),
+    Label = fct_inorder(Label)
+  ) %>%
+  pivot_longer(c(`2024 sample`, `2026 sample`),
+               names_to = "Wave", values_to = "Pct") %>%
+  mutate(Wave = str_remove(Wave, " sample"),
+         Diff = Pct - Target)
+
+ggplot(comp_diff, aes(x = Diff, y = fct_rev(Label), fill = Wave)) +
+  geom_col(position = position_dodge2(reverse = TRUE, padding = 0.1),
+           width = 0.75) +
+  geom_vline(xintercept = 0, linewidth = 0.6) +
+  facet_col(~ Variable, scales = "free_y", space = "free") +
+  scale_fill_manual(values = c("2024" = "#1b9e77", "2026" = "#d95f02"),
+                    name = "Survey year") +
+  scale_x_continuous(labels = function(x) paste0(ifelse(x > 0, "+", ""), x)) +
+  labs(x = "Difference from population (percentage points)\n← Underrepresented          Overrepresented →",
+       y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(),
+        panel.grid.major.y = element_blank(),
+        strip.text = element_text(face = "bold", hjust = 0),
+        legend.position = "top")
+
+
+######### * Margin of Error Variation ######### 
+
+
+n24 <- sampleweights$n_eff[sampleweights$wave == "2024"]
+n26 <- sampleweights$n_eff[sampleweights$wave == "2026"]
+
+moe_curve <- tibble(prop = seq(0.01, 0.99, by = 0.01)) %>%
+  mutate(
+    `2024`                 = 1.96 * sqrt(prop * (1 - prop) / n24) * 100,
+    `2026`                 = 1.96 * sqrt(prop * (1 - prop) / n26) * 100,
+    `Change between years` = 1.96 * sqrt(prop * (1 - prop) * (1 / n24 + 1 / n26)) * 100)
+
+# Lookup table at common splits
+moe_table <- moe_curve %>%
+  filter(round(prop, 2) %in% c(0.05, 0.10, 0.20, 0.30, 0.40, 0.50)) %>%
+  mutate(Result = paste0(prop * 100, "% or ", (1 - prop) * 100, "%"),
+         across(c(`2024`, `2026`, `Change between years`), ~ round(.x, 1))) %>%
+  select(Result, `2024`, `2026`, `Change between years`)
+moe_table
+
+moe_long <- moe_curve %>%
+  pivot_longer(-prop, names_to = "Measure", values_to = "MOE") %>%
+  mutate(Measure = factor(Measure, levels = c("2024", "2026", "Change between years")))
+
+plot_moe <- ggplot(moe_long, aes(x = prop * 100, y = MOE, color = Measure, linetype = Measure)) +
+  geom_line(linewidth = 1) +
+  scale_color_manual(values = c("2024" = "#1b9e77", "2026" = "#d95f02",
+                                "Change between years" = "grey30"),
+                     name = NULL) +
+  scale_linetype_manual(values = c("2024" = "solid", "2026" = "dashed",
+                                   "Change between years" = "solid"),
+                        name = NULL) +
+  scale_x_continuous(breaks = seq(0, 100, 10), labels = function(x) paste0(x, "%")) +
+  scale_y_continuous(limits = c(0, NA), labels = function(x) paste0("±", x)) +
+  labs(x = "Percentage of respondents giving a response",
+       y = "Margin of error (percentage points)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(), legend.position = "top")
+
+#ggsave(file='C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/marginoferror.svg', plot=plot_moe, width=300, height=100, units = "mm", bg = "transparent")
+
+
 
 
