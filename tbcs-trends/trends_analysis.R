@@ -709,9 +709,6 @@ table_JUSTICE_REC_FREQ <- compare_categories(
 
 
 
-################## SPATIAL METRICS ##################
-
-
 ################## COMBINE RESULTS INTO ONE TABLE FOR EASE ##################
 
 # Puts percentage and mean tables on the same column names
@@ -731,6 +728,858 @@ all_results <- mget(ls(pattern = "^table_")) %>%
   relocate(any_of(c("Question", "Variable", "Measure", "Row", "Category")), .before = 1)
 
 #write.csv(all_results, file = '~/TBCS/Trends/2024-2026/Results/trendresults.csv', row.names = FALSE)
+
+
+
+
+################## SPATIAL METRICS ##################
+
+library(sf)         
+library(mgcv)        
+library(spdep)      
+library(patchwork)   
+library(openxlsx)
+
+######### * SETUP ######### 
+
+# Set coordinate system: EPSG 6443 (units: US feet)
+crs_points <- 6443
+
+# Variables to analyze
+map_vars <- c(
+  NRELATEDNESS     = "Nature relatedness",
+  PRIORITY_ENVIRON = "Environmental priorities",
+  PRIORITY_ECONOMY = "Economic priorities",
+  PRIORITY_INFRAST = "Infrastructure priorities",
+  PRIORITY_SOCSERV = "Social services priorities",
+  JUSTICE          = "Environmental justice",
+  ATTITUDE_CCTHRT  = "Climate change threat",
+  ATTITUDE_OPPSAT  = "Satisfaction with opportunities",
+  ACTIVE_AVG       = "Active nature engagement",
+  FERTLZ_SUMMER    = "Summer fertilizer use")
+
+# Demographics to report how much of a pattern reflects who lives where
+demo_vars <- c("AGE", "GENDER", "RACE_CAT", "HHINCOME", "EDUCATION")
+
+grid_cell_ft   <- 2640       # map resolution: 0.5 mile (2,640 feet)
+max_dist_ft    <- 5280 * 3   # leave blank any grid cell > 3 miles from a respondent
+k_spatial      <- 50         # maximum flexibility of the spatial smooth
+min_cell       <- 15         # combine ages 18-24 and 25-34 if any gender x age cell is smaller
+pct_meaningful <- 2          # % of variation explained by location to call a pattern "meaningful"
+
+### Prep data
+
+# Load population targets saved from the weighting script
+margins <- readRDS("tbcs-trends/population_data/raking_margins.rds")
+
+# Make sure ZIP aggregate is a character string like in the margins
+quant <- quant %>%
+  mutate(ZIP_AGG = as.character(ZIP_AGG))
+
+# Load watershed boundary for masking (land only; bay is excluded)
+boundary <- st_read("tbcs-trends/spatial_data/watershed_boundary.shp", quiet = TRUE) %>%
+  st_transform(crs_points) %>%  
+  st_make_valid() %>% 
+  st_union() %>%
+  st_sf() # store it as a spatial data frame (needed for plotting)
+
+
+
+######### * RE-RAKE THE POPULATION WITH POINT LOCATIONS ######### 
+
+pts_all <- quant %>% filter(!is.na(POINT_X), !is.na(POINT_Y))
+
+# Create function to combine smallest age groups if any combo cell has fewer than min_cell respondents
+collapse_young <- function(x) str_replace(x, "18 - 24|25 - 34", "18 - 34")
+if (min(table(pts_all$GENDERAGE, pts_all$WAVE)) < min_cell) {
+  message("Thin gender x age cells in the point subset: combining ages 18-24 and 25-34 for raking.")
+  pts_all   <- pts_all %>% mutate(GENDERAGE_RAKE = collapse_young(GENDERAGE))
+  margin_ga <- margins$genderage %>%
+    mutate(GENDERAGE_RAKE = collapse_young(GENDERAGE)) %>%
+    group_by(GENDERAGE_RAKE) %>%
+    summarise(Population = sum(Population), .groups = "drop")
+} else {
+  pts_all   <- pts_all %>% mutate(GENDERAGE_RAKE = GENDERAGE)
+  margin_ga <- margins$genderage %>% rename(GENDERAGE_RAKE = GENDERAGE)
+}
+# Convert population counts into target counts that add up to the sample size, so all three margins agree with each other and the weights average 1
+to_freq <- function(margin, n) {
+  margin %>% mutate(Freq = Population / sum(Population) * n) %>% select(-Population)
+}
+
+# Create function to rake one wave's respondents to the three margins
+rake_points <- function(df) {
+  # Raking fails if a target category has no respondents, so check first
+  missing <- c(setdiff(margins$area$ZIP_AGG,     df$ZIP_AGG),
+               setdiff(margin_ga$GENDERAGE_RAKE, df$GENDERAGE_RAKE),
+               setdiff(margins$race$RACE_CAT,    df$RACE_CAT))
+  if (length(missing) > 0) stop("No respondents with points in category: ", paste(missing, collapse = ", "))
+  n   <- nrow(df)
+  quantweighted <- svydesign(ids = ~1, data = df, weights = ~1)   # start with everyone weighted equally
+  r   <- rake(quantweighted,
+              sample.margins     = list(~ZIP_AGG, ~GENDERAGE_RAKE, ~RACE_CAT),
+              population.margins = list(to_freq(margins$area, n),
+                                        to_freq(margin_ga, n),
+                                        to_freq(margins$race, n)),
+              control = list(maxit = 100, epsilon = 1e-6))
+  # Trim only if a weight falls outside the usual 0.2-5 range
+  w <- weights(r)
+  if (min(w) < 0.2 || max(w) > 5) {
+    message("Wave ", df$WAVE[1], ": trimming weights to 0.2-5.")
+    r <- trimWeights(r, lower = 0.2, upper = 5, strict = TRUE)
+  }
+  r
+}
+
+# Make a list with one dataframe per wave and rake each one
+pts_by_wave <- split(pts_all, pts_all$WAVE)
+raked_pts   <- map(pts_by_wave, rake_points)
+
+#Attach the new weights to each wave and stack into one dataframe
+pts_all <- map2_dfr(pts_by_wave, raked_pts, ~ mutate(.x, WEIGHT_PTS = weights(.y)))
+
+# Weight diagnostics for the point subset
+pts_weight_summary <- map_dfr(raked_pts, function(r) {
+  w <- weights(r)
+  tibble(n = length(w), min = min(w), max = max(w), mean = mean(w),
+         n_eff = sum(w)^2 / sum(w^2),
+         deff  = length(w) / (sum(w)^2 / sum(w^2)))
+}, .id = "wave")
+
+# Confirm that no weight is outside of 0.2-5
+pts_weight_summary
+
+write.csv(pts_weight_summary,"~/TBCS/Trends/2024-2026/Results/sampleweights_spatial.csv", row.names = FALSE)
+
+
+
+
+######### * RUN SPATIAL STATISTICS ######### 
+
+# Convert respondents into spatial points
+pts_sf <- st_as_sf(pts_all, coords = c("POINT_X", "POINT_Y"), crs = crs_points, remove = FALSE)
+
+# Identify how many points fall outside the boundary (they stay in the models, just won't be in map)
+message(sum(lengths(st_intersects(pts_sf, boundary)) == 0), " respondent points fall outside the boundary.")
+
+# Model data
+mod_df <- pts_all %>%
+  mutate(X = POINT_X, Y = POINT_Y,
+         w = WEIGHT_PTS / mean(WEIGHT_PTS)) # weight rescaled to average 1
+
+# Create function to measure and test for significant changes between waves
+add_owave <- function(df) {
+  df$oWAVE <- ordered(df$WAVE, levels = c("2024", "2026"))
+  contrasts(df$oWAVE) <- "contr.treatment"
+  df
+}
+
+# Create helper functions to handle variables that are 0/1 versus continuous (i.e., scores)
+is_binary  <- function(y) all(y %in% c(0, 1)) # TRUE for 0/1 variables
+family_for <- function(y) if (is_binary(y)) quasibinomial() else gaussian() # what model to use
+
+# Calculate extra % of variation (deviance) explained by a bigger model compared with a smaller one
+# Measures how much adding location (or a change surface) explains
+dev_gain <- function(big, small) 100 * (summary(big)$dev.expl - summary(small)$dev.expl)
+
+# Fit a weighted GAM. REML is the standard, reliable way to decide how smooth each surface should be
+fit_gam <- function(formula, data, fam) {
+  gam(formula, data = data, weights = w, family = fam, method = "REML")
+}
+spatial_analysis_one <- function(v) {
+  # Respondents who answered this question
+  df  <- mod_df %>% filter(!is.na(.data[[v]])) %>% mutate(y = .data[[v]]) %>% add_owave()
+  fam <- family_for(df$y)
+  
+  # --- Moran's I ---
+  # Two respondents share identical coordinates, so shift duplicates by up to 1 foot
+  xy  <- cbind(df$X, df$Y)
+  dup <- duplicated(xy) | duplicated(xy, fromLast = TRUE)
+  xy[dup, ] <- xy[dup, ] + runif(sum(dup) * 2, -1, 1)
+  # Use each respondent's 8 nearest neighbors
+  lw <- nb2listw(knn2nb(knearneigh(xy, k = 8)), style = "W")
+  mi <- moran.mc(df$y, lw, nsim = 999) # permutation test (999 shuffles)
+  
+  # --- Pooled surface ---
+  # Wave only
+  g0 <- fit_gam(y ~ WAVE, df, fam)
+  # Wave + a smooth surface over location
+  g1 <- fit_gam(y ~ WAVE + s(X, Y, k = k_spatial), df, fam)
+  
+  # --- Change surface ---
+  # Calculate the smoothed difference between waves
+  g2 <- fit_gam(y ~ oWAVE + s(X, Y, k = k_spatial) + s(X, Y, by = oWAVE, k = k_spatial), df, fam)
+  
+  # --- Calculate influence of location after accounting for demographics ---
+  # Exclude those without demographic info
+  dd <- df %>% 
+    drop_na(all_of(demo_vars))
+  # Build models with demographics (i.e., y ~ WAVE + AGE + GENDER + ...)
+  f_demo <- reformulate(c("WAVE", demo_vars), response = "y")  # builds y ~ WAVE + AGE + ...
+  d0 <- fit_gam(f_demo, dd, fam)
+  d1 <- fit_gam(update(f_demo, . ~ . + s(X, Y, k = k_spatial)), dd, fam)
+  
+  # Build summary table of results
+  tibble(
+    Variable       = v,
+    Label          = map_vars[[v]],
+    Type           = if (is_binary(df$y)) "0/1" else "Score",
+    n_points       = nrow(df),
+    morans_I       = unname(mi$statistic),
+    morans_p       = mi$p.value,
+    pct_space      = dev_gain(g1, g0),
+    space_edf      = summary(g1)$s.table[1, "edf"],
+    space_p        = summary(g1)$s.table[1, "p-value"],
+    pct_space_demo = dev_gain(d1, d0),
+    space_demo_p   = summary(d1)$s.table[1, "p-value"],
+    pct_change     = dev_gain(g2, g1),
+    change_edf     = summary(g2)$s.table[2, "edf"],
+    change_p       = summary(g2)$s.table[2, "p-value"])
+}
+
+set.seed(1614) # make the Moran's I reproducible
+spatial_analysis_raw <- map_dfr(names(map_vars), function(v) {
+  message("Analyzing ", v, " ...")
+  spatial_analysis_one(v)
+})
+
+# Adjust p-values for the number of variables analyzed (Benjamini-Hochberg)
+spatial_analysis <- spatial_analysis_raw %>%
+  mutate(across(c(morans_p, space_p, space_demo_p, change_p),
+                ~ p.adjust(.x, method = "BH"), .names = "{.col}_adj")) %>%
+  mutate(pattern = case_when(space_p_adj < .05 & pct_space >= pct_meaningful ~ "Meaningful pattern", 
+                             space_p_adj < .05 ~ "Small pattern", 
+                             TRUE ~ "No pattern"),
+         change_pattern = case_when(change_p_adj < .05 ~ "Change varied by location",
+                                    TRUE ~ "No evidence"))
+
+# Create tidy reporting table (pmax shows tiny negative values (model-fitting noise) as 0).
+spatial_analysis_report <- spatial_analysis %>%
+  transmute(
+    Variable                          = Label,
+    `Respondents with points`         = n_points,
+    `Location explains (%)`           = round(pct_space, 2),
+    `Spatial p (adj.)`                = round(space_p_adj, 3),
+    `Location after demographics (%)` = round(pmax(pct_space_demo, 0), 2),
+    `p after demographics (adj.)`     = round(space_demo_p_adj, 3),
+    `Moran's I`                       = round(morans_I, 3),
+    `Moran's I p (adj.)`              = round(morans_p_adj, 3),
+    `Location pattern`                = pattern,
+    `Change: location explains (%)`   = round(pmax(pct_change, 0), 2),
+    `Change p (adj.)`                 = round(change_p_adj, 3),
+    `Change pattern`                  = change_pattern)
+
+write.csv(spatial_analysis_report, "~/TBCS/Trends/2024-2026/Results/spatialresults.csv", row.names = FALSE)
+
+
+
+######### * CREATE PREDICTIVE SURFACES ######### 
+
+# Create prediction grid (centers of the 0.5-mile cells)
+grid_sf <- st_make_grid(boundary, cellsize = grid_cell_ft, what = "centers") %>%
+  st_sf() %>%
+  st_filter(boundary) # used as a visual mask, not a physical boundary to neighbors
+
+# Create table of coordinates
+grid_df <- as_tibble(st_coordinates(grid_sf))
+
+# Create function to calculate distance (in ft) from each grid cell to the nearest respondent
+nearest_dist <- function(p) {
+  idx <- st_nearest_feature(grid_sf, p)
+  as.numeric(st_distance(grid_sf, p[idx, ], by_element = TRUE))
+}
+grid_df$dist_all  <- nearest_dist(pts_sf)                          # any respondent
+grid_df$dist_2024 <- nearest_dist(filter(pts_sf, WAVE == "2024"))  # 2024 respondents
+grid_df$dist_2026 <- nearest_dist(filter(pts_sf, WAVE == "2026"))  # 2026 respondents
+
+# Create function to generate smoothed surface
+predict_surfaces <- function(v) {
+  df     <- mod_df %>% filter(!is.na(.data[[v]])) %>% mutate(y = .data[[v]]) %>% add_owave()
+  fam    <- family_for(df$y)
+  # Show 0/1 outcomes in percentage points, not score points
+  binary <- is_binary(df$y)
+  scale  <- if (binary) 100 else 1
+  
+  # Same weighted GAMs as before
+  g1 <- fit_gam(y ~ WAVE + s(X, Y, k = k_spatial), df, fam)
+  g2 <- fit_gam(y ~ oWAVE + s(X, Y, k = k_spatial) + s(X, Y, by = oWAVE, k = k_spatial), df, fam)
+  
+  # The grids for predicting
+  nd  <- function(wave) mutate(grid_df, WAVE  = factor(wave, levels = c("2024", "2026")))
+  ndo <- function(wave) mutate(grid_df, oWAVE = ordered(wave, levels = c("2024", "2026")))
+  
+  # Pooled surface: average of the two waves' predictions, using values from their original scales
+  pooled   <- (predict(g1, nd("2024"), type = "response") +
+                 predict(g1, nd("2026"), type = "response")) / 2
+  # Calculate the weighted regional average for comparison
+  regional <- weighted.mean(df$y, df$w)
+  
+  # Change surface: predicted 2026 minus predicted 2024
+  change <- predict(g2, ndo("2026"), type = "response") -
+    predict(g2, ndo("2024"), type = "response")
+  
+  # Blank out cells too far from respondents
+  grid_df %>%
+    mutate(Variable = v,
+           relative = if_else(dist_all > max_dist_ft, NA_real_,
+                              as.numeric(pooled - regional) * scale),
+           # For calculating changes, cells without neighbors in BOTH years become blank
+           change   = if_else(dist_2024 > max_dist_ft | dist_2026 > max_dist_ft, NA_real_,
+                              as.numeric(change) * scale),
+           regional = regional * scale)
+}
+
+# Run for all variables of interest
+surfaces <- map_dfr(names(map_vars), function(v) {
+  message("Predicting surfaces for ", v, " ...")
+  predict_surfaces(v)
+})
+
+
+######### * MAP PREDICTIVE SURFACES ######### 
+
+### Basemap and map extent
+
+# How far the map extends beyond the watershed's bounding box (feet)
+extent_pad_ft <- 5280 * 4   # 4 miles
+
+# The watershed's bounding box, expanded by the padding on every side.
+bb <- st_bbox(boundary)
+map_xlim <- c(bb[["xmin"]] - extent_pad_ft, bb[["xmax"]] + extent_pad_ft)
+map_ylim <- c(bb[["ymin"]] - extent_pad_ft, bb[["ymax"]] + extent_pad_ft)
+
+# Florida basemap
+florida <- st_read("tbcs-trends/spatial_data/Florida_boundary.shp", quiet = TRUE) %>%
+  st_transform(crs_points) %>%
+  st_make_valid() %>%
+  st_crop(c(xmin = map_xlim[1], ymin = map_ylim[1], xmax = map_xlim[2], ymax = map_ylim[2]))
+basemap_fill   <- "#dcdcdc"
+basemap_border <- "#c4c4c4"
+
+# Basemap layer, added first to every map so it sits underneath the surface
+basemap_layer <- geom_sf(data = florida, fill = basemap_fill, color = basemap_border, linewidth = 0.2)
+
+# Watershed outline layer, added on top of the surface
+outline_layer <- geom_sf(data = boundary, fill = NA, color = "grey30", linewidth = 0.3)
+
+# Map frame: coordinate system and extent
+map_coord <- coord_sf(crs = crs_points, xlim = map_xlim, ylim = map_ylim, expand = FALSE, datum = NA)
+
+# Scale bar
+scalebar_miles <- 10
+sb_x0 <- map_xlim[1] + 0.05 * diff(map_xlim)   # 5% in from the left edge
+sb_y0 <- map_ylim[1] + 0.05 * diff(map_ylim)   # 5% up from the bottom edge
+
+# North arrow
+na_x  <- sb_x0 + 0.04 * diff(map_xlim)
+na_y0 <- sb_y0 + 0.08 * diff(map_ylim)
+
+# List of layers
+map_furniture <- list(
+  # Scale bar: a line exactly scalebar_miles long, with a label
+  annotate("segment", x = sb_x0, xend = sb_x0 + scalebar_miles * 5280,
+           y = sb_y0, yend = sb_y0, linewidth = 0.8, color = "grey15"),
+  annotate("text", x = sb_x0 + scalebar_miles * 5280 / 2, y = sb_y0,
+           label = paste(scalebar_miles, "mi"), vjust = -0.6, size = 2.5, color = "grey15"),
+  # North arrow: an upward arrow with an "N". In this coordinate system, up is
+  # (very nearly) true north.
+  annotate("segment", x = na_x, xend = na_x, y = na_y0, yend = na_y0 + 0.07 * diff(map_ylim),
+           arrow = arrow(length = unit(0.18, "cm"), type = "closed"),
+           linewidth = 0.6, color = "grey15"),
+  annotate("text", x = na_x, y = na_y0 + 0.07 * diff(map_ylim), label = "N",
+           vjust = -0.5, size = 2.8, fontface = "bold", color = "grey15"))
+
+# Default color ramp (diverging: blue = lower, light gray = average, red = higher)
+map_colors <- c("#0f4a96", "#519ced", "white", "#f07a7b", "#b3292a")
+#map_colors <- c("#0f4a96", "#519ced", "#efefef", "#f07a7b", "#b3292a")
+#map_colors <- c("#0f4a96", "#519ced", "#faf8bb", "#f07a7b", "#b3292a")
+#map_colors <- c("#3f8088", "#679b99", "#96b7a9", "#c6d8b5", "#faf8bb", "#e2cb92", "#c59f6d", "#ae7749", "#92572c")
+
+# Default color scale range (continuous)
+lim_score <- surfaces %>%
+  filter(Variable != "FERTLZ_SUMMER") %>%
+  summarise(m = max(abs(c(relative, change)), na.rm = TRUE)) %>%
+  pull(m) %>%
+  { ceiling(. * 10) / 10 }
+lim_score
+
+# Default color scale range (binary, percentage points)
+lim_fert <- surfaces %>%
+  filter(Variable == "FERTLZ_SUMMER") %>%
+  # Use the largest difference found in ANY map
+  summarise(m = max(abs(c(relative, change)), na.rm = TRUE)) %>%
+  pull(m) %>%
+  ceiling()
+lim_fert
+
+# Shared theme for all maps: blank background, legend at the bottom
+map_theme <- theme_void(base_size = 9) +
+  theme(legend.position  = "bottom",
+        legend.title     = element_text(size = 7.5, color = "grey20", hjust = 0.5),
+        legend.text      = element_text(size = 7,   color = "grey20"),
+        legend.key.width = unit(1.1, "cm"),
+        legend.key.height = unit(0.25, "cm"))
+
+# Saved file size (inches)
+save_width  <- 6.5
+save_height <- 4.25
+save_dpi    <- 300
+
+
+######### * -- Nature relatedness ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "NRELATEDNESS"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "NRELATEDNESS"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_NRELATEDNESS.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+
+######### * -- Environmental priorities ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_ENVIRON"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_ENVIRON"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_ENVIRON.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+
+######### * -- Economic priorities ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_ECONOMY"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_ECONOMY"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_ECONOMY.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+######### * -- Infrastructure priorities ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_INFRAST"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_INFRAST"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_INFRAST.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+######### * -- Social services priorities ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_SOCSERV"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "PRIORITY_SOCSERV"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_SOCSERV.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+
+######### * -- Comparison of priorities ######### 
+
+# Reshape to one row per grid cell per panel
+pri_dat <- surfaces %>%
+  filter(Variable %in% c("PRIORITY_ENVIRON", "PRIORITY_ECONOMY", "PRIORITY_INFRAST", "PRIORITY_SOCSERV")) %>%
+  mutate(Priority = factor(map_vars[Variable],          # labels, in the order shown top to bottom
+                           levels = c("Environmental priorities", "Economic priorities",
+                                      "Infrastructure priorities", "Social services priorities"))) %>%
+  pivot_longer(c(relative, change), names_to = "Measure", values_to = "value") %>%
+  mutate(Measure = factor(Measure, levels = c("relative", "change"),
+                          labels = c("Both years combined", "Change, 2024 to 2026")))
+
+map_priorities <- ggplot() +
+  basemap_layer +
+  geom_tile(data = pri_dat, aes(x = X, y = Y, fill = value),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish,
+                       na.value = "transparent",
+                       name     = "Difference from regional average (left) or change (right), points on 0-4 scale") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  facet_grid(rows = vars(Priority), cols = vars(Measure)) +
+  map_theme +
+  theme(strip.text   = element_blank(),
+        panel.spacing = unit(0.15, "cm"),
+        legend.key.width = unit(2, "cm"))
+
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_priorities.png", map_priorities,
+       width = 6.5, height = 9, dpi = save_dpi, bg = "white")
+
+
+
+######### * -- Justice ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "JUSTICE"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "JUSTICE"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_JUSTICE.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+######### * -- Climate change threat ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "ATTITUDE_CCTHRT"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "ATTITUDE_CCTHRT"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_ATTITUDE_CCTHRT.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+######### * -- Satisfaction with outdoor opportunities ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "ATTITUDE_OPPSAT"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "ATTITUDE_OPPSAT"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_ATTITUDE_OPPSAT.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+
+######### * -- Active nature engagement ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "ACTIVE_AVG"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "ACTIVE_AVG"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_score, lim_score),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (points, 0-4 scale)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_ACTIVE_AVG.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+
+######### * -- Summer fertilizer use ######### 
+
+map_pooled <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "FERTLZ_SUMMER"), 
+            aes(x = X, y = Y, fill = relative),
+            width = grid_cell_ft, height = grid_cell_ft) +   # one colored square per grid cell
+  outline_layer +                                            # watershed outline on top
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_fert, lim_fert),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Difference from regional average (percentage points)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+map_change <- ggplot() +
+  basemap_layer +
+  geom_tile(data = filter(surfaces, Variable == "FERTLZ_SUMMER"), 
+            aes(x = X, y = Y, fill = change),
+            width = grid_cell_ft, height = grid_cell_ft) +
+  outline_layer +
+  scale_fill_gradientn(colours  = map_colors,
+                       limits   = c(-lim_fert, lim_fert),
+                       breaks   = waiver(),
+                       oob      = scales::squish, # values beyond the limits take the end color
+                       na.value = "transparent",
+                       name     = "Change, 2024 to 2026 (percentage points)") +
+  guides(fill = guide_colorbar(title.position = "top")) +
+  map_furniture +
+  map_coord +
+  map_theme
+
+map_panel <- map_pooled | map_change
+
+ggsave("~/TBCS/Trends/2024-2026/Results/map_FERTLZ_SUMMER.png", map_panel,
+       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+
+
+
 
 
 
