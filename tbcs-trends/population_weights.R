@@ -406,8 +406,7 @@ check_categories <- function(df) {
     ga_missing_in_sample     = setdiff(margin_genderage$GENDERAGE, unique(df$GENDERAGE)),
     ga_missing_in_targets    = setdiff(unique(df$GENDERAGE),       margin_genderage$GENDERAGE),
     race_missing_in_sample   = setdiff(margin_race$RACE_CAT,       unique(df$RACE_CAT)),
-    race_missing_in_targets  = setdiff(unique(df$RACE_CAT),        margin_race$RACE_CAT)
-  )
+    race_missing_in_targets  = setdiff(unique(df$RACE_CAT),        margin_race$RACE_CAT))
 }
 
 check_categories(qual2024)
@@ -491,6 +490,9 @@ sampleweights$moe_diff <- moe_diff
 
 #write.csv(sampleweights, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/sampleweights.csv', row.names = FALSE)
 
+### Save the raking targets (only need to do once)
+#saveRDS(list(area = margin_area, genderage = margin_genderage, race = margin_race),
+#        "tbcs-trends/population_data/raking_margins.rds")
 
 
 
