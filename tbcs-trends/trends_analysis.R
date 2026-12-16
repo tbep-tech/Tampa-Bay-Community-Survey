@@ -849,7 +849,7 @@ pts_weight_summary <- map_dfr(raked_pts, function(r) {
 # Confirm that no weight is outside of 0.2-5
 pts_weight_summary
 
-write.csv(pts_weight_summary,"~/TBCS/Trends/2024-2026/Results/sampleweights_spatial.csv", row.names = FALSE)
+#write.csv(pts_weight_summary,"~/TBCS/Trends/2024-2026/Results/sampleweights_spatial.csv", row.names = FALSE)
 
 
 
@@ -969,7 +969,7 @@ spatial_analysis_report <- spatial_analysis %>%
     `Change p (adj.)`                 = round(change_p_adj, 3),
     `Change pattern`                  = change_pattern)
 
-write.csv(spatial_analysis_report, "~/TBCS/Trends/2024-2026/Results/spatialresults.csv", row.names = FALSE)
+#write.csv(spatial_analysis_report, "~/TBCS/Trends/2024-2026/Results/spatialresults.csv", row.names = FALSE)
 
 
 

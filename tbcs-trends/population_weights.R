@@ -1,15 +1,16 @@
 library(tidyverse)
 library(ggforce)
 
+################### PUBLIC AUDIENCE ###########################
 
-################## TARGET POPULATION ##################
+################## * TARGET POPULATION ##################
 
 # 2020 zip code tabulation areas within watershed
 # https://www.census.gov/cgi-bin/geo/shapefiles/index.php?year=2020&layergroup=ZIP+Code+Tabulation+Areas
 zcta <- read.csv("tbcs-trends/population_data/TBEP_Census_ZCTA_2020.csv")
 
 
-######### * GENDER + AGE ######### 
+######### * -- GENDER + AGE ######### 
 
 # zip code 5-year population data from 2024 American Community Survey (2020-2024)
 # https://data.census.gov/table/ACSST5Y2024.S0101?q=All+5-digit+ZIP+Code+Tabulation+Areas+within+United+States+Populations+and+People
@@ -101,7 +102,7 @@ margin_genderage <- targetpop_agesex %>%
 
 
 
-######### * RACE/ETHNICITY ######### 
+######### * -- RACE/ETHNICITY ######### 
 
 # Four categories:
 #  - Hispanic (any race)
@@ -291,7 +292,7 @@ margin_race <- targetpop_race %>%
 
 
 
-################### PREPARE SURVEY DATA ###########################
+################### * PREPARE SURVEY DATA ###########################
 
 # Load individual survey data
 quant2024 <- read.csv("tbcs-2024/survey_data/final/tbcs_quant_2024.csv")
@@ -393,7 +394,7 @@ qual2026 <- qual2026 %>%
                                                 ifelse(RACE_NATIVE == 0 & RACE_ASIAN == 0 & RACE_BLACK == 1 & RACE_MIDEAST == 0 & RACE_PACIFIC == 0 & RACE_WHITE == 0 & RACE_OTHER == 0, "Black", "Other"))))))
 
 
-################### RAKING ###########################
+################### * RAKING ###########################
 
 library(survey)
 
@@ -496,7 +497,7 @@ sampleweights$moe_diff <- moe_diff
 
 
 
-################### CREATE WEIGHTED TEMPORAL DATASET ###########################
+################### * CREATE WEIGHTED TEMPORAL DATASET ###########################
 
 qual2024$WEIGHT <- weights(raked2024)
 qual2026$WEIGHT <- weights(raked2026)
@@ -528,10 +529,52 @@ quant <- bind_rows(quant2024, quant2026) %>%
 
 
 
+
+################### IN-NETWORK AUDIENCE ###########################
+
+################### * CREATE WEIGHTED TEMPORAL DATASET ###########################
+
+# Everyone gets WEIGHT = 1 (counts equally) so the same survey functions can be used
+innet_quant2024 <- read.csv("tbcs-2024/survey_data/final/tbcs_quant_2024.csv") %>%
+  filter(AUDIENCE == "In-network") %>%
+  mutate(WAVE = "2024", 
+         WEIGHT = 1)
+innet_qual2024 <- read.csv("tbcs-2024/survey_data/final/tbcs_qual_2024.csv") %>%
+  filter(AUDIENCE == "In-network") %>%
+  mutate(WAVE = "2024", 
+         WEIGHT = 1)
+innet_quant2026 <- read.csv("tbcs-2026/survey_data/final/tbcs_quant_2026.csv") %>%
+  filter(AUDIENCE == "In-network") %>%
+  mutate(WAVE = "2026", 
+         WEIGHT = 1)
+innet_qual2026 <- read.csv("tbcs-2026/survey_data/final/tbcs_qual_2026.csv") %>%
+  filter(AUDIENCE == "In-network") %>%
+  mutate(WAVE = "2026", 
+         WEIGHT = 1)
+
+# Number of in-network respondents per wave
+nrow(innet_qual2024); nrow(innet_qual2026)
+
+# Create final in-network temporal datasets (same column order as the public files)
+innet_qual <- bind_rows(innet_qual2024, innet_qual2026) %>%
+  relocate(WEIGHT, .after = ResponseId) %>%
+  relocate(WAVE, .after = ResponseId)
+innet_quant <- bind_rows(innet_quant2024, innet_quant2026) %>%
+  relocate(WEIGHT, .after = ResponseId) %>%
+  relocate(WAVE, .after = ResponseId)
+
+#write.csv(innet_quant, file = "tbcs-trends/temporal_data/tbcs_quant_innetwork_2024-2026.csv", row.names = FALSE)
+#write.csv(innet_qual, file = "tbcs-trends/temporal_data/tbcs_qual_innetwork_2024-2026.csv", row.names = FALSE)
+
+
+
+
+
 ################### FOR REPORTING ###########################
 
+######### * PUBLIC ######### 
 
-######### * 2024 VS. 2026 DEMOGRAPHIC REPRESENTATION ######### 
+######### * -- 2024 VS. 2026 DEMOGRAPHIC REPRESENTATION ######### 
 
 demo_vars <- c(AGE = "Age", GENDER = "Gender", RACE = "Race and ethnicity",
                EDUCATION = "Education", HHINCOME = "Household income",
@@ -584,7 +627,7 @@ ggplot(demo_compare,
 
 
 
-######### * TARGET VS. WAVE REPRESENTATION ######### 
+######### * -- TARGET VS. WAVE REPRESENTATION ######### 
 
 comp_table <- function(var, margin) {
   target <- margin %>%
@@ -640,7 +683,7 @@ ggplot(comp_diff, aes(x = Diff, y = fct_rev(Label), fill = Wave)) +
         legend.position = "top")
 
 
-######### * Margin of Error Variation ######### 
+######### * -- Margin of Error Variation ######### 
 
 
 n24 <- sampleweights$n_eff[sampleweights$wave == "2024"]
@@ -680,6 +723,114 @@ plot_moe <- ggplot(moe_long, aes(x = prop * 100, y = MOE, color = Measure, linet
   theme(panel.grid.minor = element_blank(), legend.position = "top")
 
 #ggsave(file='C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/marginoferror.svg', plot=plot_moe, width=300, height=100, units = "mm", bg = "transparent")
+
+
+
+######### * IN-NETWORK ######### 
+
+######### * -- 2024 VS. 2026 DEMOGRAPHIC REPRESENTATION ######### 
+
+demo_vars <- c(AGE = "Age", GENDER = "Gender", RACE = "Race and ethnicity",
+               EDUCATION = "Education", HHINCOME = "Household income",
+               EMPLOYED = "Employment", PROPERTY = "Dwelling",
+               OWNERSHIP = "Home ownership", YEARS = "Years in Tampa Bay",
+               POLITICS = "Political views")
+
+# Demographics held constant ("controlled for") in the in-network analyses
+innet_controlled <- c("AGE", "EDUCATION", "HHINCOME", "POLITICS")
+
+compare_years_innetwork <- function(var) {
+  x <- bind_rows(select(innet_qual2024, WAVE, val = all_of(var)),
+                 select(innet_qual2026, WAVE, val = all_of(var))) %>%
+    filter(!is.na(val), val != "")
+  tab  <- table(x$val, x$WAVE)
+  test <- suppressWarnings(chisq.test(tab))   # warnings are expected for small categories
+  pct  <- prop.table(tab, 2) * 100
+  gap  <- pct[, "2026"] - pct[, "2024"]
+  i    <- which.max(abs(gap))
+  tibble(var        = var,
+         Variable   = demo_vars[[var]],
+         Controlled = if_else(var %in% innet_controlled, "Yes", "No"),
+         Largest_gap_category = names(gap)[i],
+         Largest_gap = round(gap[i], 1),
+         Cramers_V  = round(sqrt(test$statistic / (sum(tab) * (min(dim(tab)) - 1))), 2),
+         p_value    = signif(test$p.value, 2))
+}
+
+innet_demo_compare <- map_dfr(names(demo_vars), compare_years_innetwork) %>%
+  arrange(desc(abs(Largest_gap)))
+innet_demo_compare
+
+#write.csv(innet_demo_compare, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/demo_compare_innetwork.csv', row.names = FALSE)
+
+# Margin of error for a change between waves in this audience (95% confidence, proportion = 0.5).
+# Everyone counts equally, so the effective sample size is the number of respondents.
+innet_moe_diff <- 1.96 * sqrt(0.25 / nrow(innet_qual2024) + 0.25 / nrow(innet_qual2026)) * 100
+innet_moe_diff
+
+ggplot(innet_demo_compare,
+       aes(x = abs(Largest_gap), y = fct_reorder(Variable, abs(Largest_gap)),
+           fill = Controlled)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = paste0(Largest_gap_category, " (",
+                               if_else(Largest_gap > 0, "+", ""), Largest_gap, ")")),
+            hjust = -0.05, size = 3.3) +
+  geom_vline(xintercept = innet_moe_diff, linetype = "dashed") +
+  scale_fill_manual(values = c(Yes = "#d95f02", No = "grey65"),
+                    name = "Controlled for in analyses") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.45))) +
+  labs(x = "Largest change in any category, 2024 to 2026 (percentage points)",
+       y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank(),
+        panel.grid.minor = element_blank(),
+        legend.position = "top")
+
+
+######### * -- Margin of Error Variation ######### 
+
+
+innet_n24 <- nrow(innet_qual2024)
+innet_n26 <- nrow(innet_qual2026)
+
+innet_moe_curve <- tibble(prop = seq(0.01, 0.99, by = 0.01)) %>%
+  mutate(
+    `2024`                 = 1.96 * sqrt(prop * (1 - prop) / innet_n24) * 100,
+    `2026`                 = 1.96 * sqrt(prop * (1 - prop) / innet_n26) * 100,
+    `Change between years` = 1.96 * sqrt(prop * (1 - prop) * (1 / innet_n24 + 1 / innet_n26)) * 100)
+
+# Lookup table at common splits
+innet_moe_table <- innet_moe_curve %>%
+  filter(round(prop, 2) %in% c(0.05, 0.10, 0.20, 0.30, 0.40, 0.50)) %>%
+  mutate(Result = paste0(prop * 100, "% or ", (1 - prop) * 100, "%"),
+         across(c(`2024`, `2026`, `Change between years`), ~ round(.x, 1))) %>%
+  select(Result, `2024`, `2026`, `Change between years`)
+innet_moe_table
+
+innet_moe_long <- innet_moe_curve %>%
+  pivot_longer(-prop, names_to = "Measure", values_to = "MOE") %>%
+  mutate(Measure = factor(Measure, levels = c("2024", "2026", "Change between years")))
+
+plot_moe_innet <- ggplot(innet_moe_long, aes(x = prop * 100, y = MOE, color = Measure, linetype = Measure)) +
+  geom_line(linewidth = 1) +
+  scale_color_manual(values = c("2024" = "#1b9e77", "2026" = "#d95f02",
+                                "Change between years" = "grey30"),
+                     name = NULL) +
+  scale_linetype_manual(values = c("2024" = "solid", "2026" = "dashed",
+                                   "Change between years" = "solid"),
+                        name = NULL) +
+  scale_x_continuous(breaks = seq(0, 100, 10), labels = function(x) paste0(x, "%")) +
+  scale_y_continuous(limits = c(0, NA), labels = function(x) paste0("±", x)) +
+  labs(x = "Percentage of respondents giving a response",
+       y = "Margin of error (percentage points)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.minor = element_blank(), legend.position = "top")
+plot_moe_innet
+
+
+#ggsave(file='C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/marginoferror_innetwork.svg', plot=plot_moe_innet, width=300, height=100, units = "mm", bg = "transparent")
+
+
 
 
 
