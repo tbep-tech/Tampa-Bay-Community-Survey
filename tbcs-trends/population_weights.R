@@ -803,7 +803,7 @@ innet_moe_curve <- tibble(prop = seq(0.01, 0.99, by = 0.01)) %>%
 innet_moe_table <- innet_moe_curve %>%
   filter(round(prop, 2) %in% c(0.05, 0.10, 0.20, 0.30, 0.40, 0.50)) %>%
   mutate(Result = paste0(prop * 100, "% or ", (1 - prop) * 100, "%"),
-         across(c(`2024`, `2026`, `Change between years`), ~ round(.x, 1))) %>%
+         across(c(`2024`, `2026`, `Change between years`), ~ round(.x, 2))) %>%
   select(Result, `2024`, `2026`, `Change between years`)
 innet_moe_table
 
