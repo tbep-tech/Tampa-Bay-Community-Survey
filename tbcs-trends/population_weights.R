@@ -489,7 +489,7 @@ sampleweights <- rbind(weight2024, weight2026)
 moe_diff <- 1.96 * sqrt(0.25 / sampleweights$n_eff[1] + 0.25 / sampleweights$n_eff[2]) * 100
 sampleweights$moe_diff <- moe_diff
 
-#write.csv(sampleweights, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/sampleweights.csv', row.names = FALSE)
+#write.csv(sampleweights, file = '~/TBCS/Trends/2024-2026/Results/sampleweights.csv', row.names = FALSE)
 
 ### Save the raking targets (only need to do once)
 #saveRDS(list(area = margin_area, genderage = margin_genderage, race = margin_race),
@@ -605,7 +605,7 @@ demo_compare <- map_dfr(names(demo_vars), compare_years) %>%
   arrange(desc(abs(Largest_gap)))
 demo_compare
 
-#write.csv(demo_compare, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/demo_compare.csv', row.names = FALSE)
+#write.csv(demo_compare, file = '~/TBCS/Trends/2024-2026/Results/demo_compare.csv', row.names = FALSE)
 
 ggplot(demo_compare,
        aes(x = abs(Largest_gap), y = fct_reorder(Variable, abs(Largest_gap)),
@@ -645,7 +645,7 @@ composition <- bind_rows(
   comp_table("RACE_CAT",  margin_race)) %>%
   as.data.frame()
 
-#write.csv(composition, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/target_compare.csv', row.names = FALSE)
+#write.csv(composition, file = '~/TBCS/Trends/2024-2026/Results/target_compare.csv', row.names = FALSE)
 
 
 comp_diff <- composition %>%
@@ -722,7 +722,7 @@ plot_moe <- ggplot(moe_long, aes(x = prop * 100, y = MOE, color = Measure, linet
   theme_minimal(base_size = 12) +
   theme(panel.grid.minor = element_blank(), legend.position = "top")
 
-#ggsave(file='C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/marginoferror.svg', plot=plot_moe, width=300, height=100, units = "mm", bg = "transparent")
+#ggsave(file='~/TBCS/Trends/2024-2026/Results/marginoferror.svg', plot=plot_moe, width=300, height=100, units = "mm", bg = "transparent")
 
 
 
@@ -761,7 +761,7 @@ innet_demo_compare <- map_dfr(names(demo_vars), compare_years_innetwork) %>%
   arrange(desc(abs(Largest_gap)))
 innet_demo_compare
 
-#write.csv(innet_demo_compare, file = 'C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/demo_compare_innetwork.csv', row.names = FALSE)
+#write.csv(innet_demo_compare, file = '~/TBCS/Trends/2024-2026/Results/demo_compare_innetwork.csv', row.names = FALSE)
 
 # Margin of error for a change between waves in this audience (95% confidence, proportion = 0.5).
 # Everyone counts equally, so the effective sample size is the number of respondents.
@@ -828,7 +828,7 @@ plot_moe_innet <- ggplot(innet_moe_long, aes(x = prop * 100, y = MOE, color = Me
 plot_moe_innet
 
 
-#ggsave(file='C:/Users/bsimm/Dropbox/Tampa Bay Estuary Program/Research/TBCS/Trends/2024-2026/Results/marginoferror_innetwork.svg', plot=plot_moe_innet, width=300, height=100, units = "mm", bg = "transparent")
+#ggsave(file='~/TBCS/Trends/2024-2026/Results/marginoferror_innetwork.svg', plot=plot_moe_innet, width=300, height=100, units = "mm", bg = "transparent")
 
 
 
