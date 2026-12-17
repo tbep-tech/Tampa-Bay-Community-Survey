@@ -30,7 +30,7 @@ compare_categories <- function(qualweighted, var, levels = NULL, combine = list(
   # One row per category (and per combined group)
   category_rows <- imap_dfr(groups, function(vals, label) {
     dv$variables$ind_ <- as.numeric(x %in% vals)   # 1 = in this category, 0 = not
-    est <- as.data.frame(svyby(~ind_, ~WAVE, dv, svyciprop, vartype = "ci"))
+    est <- as.data.frame(svyby(~ind_, ~WAVE, dv, svyciprop, vartype = "ci", method = "beta"))
     e24 <- est[est$WAVE == "2024", ]
     e26 <- est[est$WAVE == "2026", ]
     tt  <- svyttest(ind_ ~ WAVE, design = dv)
@@ -70,7 +70,7 @@ compare_categories_quant <- function(quantweighted, var, levels = NULL, combine 
   # One row per category (and per combined group)
   category_rows <- imap_dfr(groups, function(vals, label) {
     dv$variables$ind_ <- as.numeric(x %in% vals)   # 1 = in this category, 0 = not
-    est <- as.data.frame(svyby(~ind_, ~WAVE, dv, svyciprop, vartype = "ci"))
+    est <- as.data.frame(svyby(~ind_, ~WAVE, dv, svyciprop, vartype = "ci", method = "beta"))
     e24 <- est[est$WAVE == "2024", ]
     e26 <- est[est$WAVE == "2026", ]
     tt  <- svyttest(ind_ ~ WAVE, design = dv)
@@ -111,7 +111,7 @@ compare_indicators <- function(qualweighted, vars, labels = vars, adjust = TRUE)
     dv <- qualweighted[!is.na(qualweighted$variables[[v]]), ]
     dv$variables$ind_ <- as.numeric(dv$variables[[v]])
     n <- table(dv$variables$WAVE)
-    est <- as.data.frame(svyby(~ind_, ~WAVE, dv, svyciprop, vartype = "ci"))
+    est <- as.data.frame(svyby(~ind_, ~WAVE, dv, svyciprop, vartype = "ci", method = "beta"))
     e24 <- est[est$WAVE == "2024", ]
     e26 <- est[est$WAVE == "2026", ]
     tt  <- svyttest(ind_ ~ WAVE, design = dv)
@@ -730,7 +730,7 @@ all_results <- mget(ls(pattern = "^table_")) %>%
   bind_rows(.id = "Question") %>%
   relocate(any_of(c("Question", "Variable", "Measure", "Row", "Category")), .before = 1)
 
-#write.csv(all_results, file = '~/TBCS/Trends/2024-2026/Results/trendresults.csv', row.names = FALSE)
+#write.csv(all_results, file = 'C:/Users/~/TBCS/Trends/2024-2026/Results/trendresults.csv', row.names = FALSE)
 
 
 
@@ -1507,7 +1507,7 @@ innet_results <- mget(ls(pattern = "^innet_table_")) %>%
   bind_rows(.id = "Question") %>%
   relocate(any_of(c("Question", "Variable", "Measure", "Row", "Category")), .before = 1)
 
-#write.csv(innet_results, file = '~/TBCS/Trends/2024-2026/Results/trendresults_innetwork.csv', row.names = FALSE)
+#write.csv(innet_results, file = 'C:/Users/~/TBCS/Trends/2024-2026/Results/trendresults_innetwork.csv', row.names = FALSE)
 
 
 
@@ -1517,8 +1517,8 @@ innet_results <- mget(ls(pattern = "^innet_table_")) %>%
 library(sf)         
 library(mgcv)        
 library(spdep)      
-library(patchwork)   
-library(openxlsx)
+library(patchwork) 
+
 
 ######### * SETUP ######### 
 
@@ -1629,7 +1629,7 @@ pts_weight_summary <- map_dfr(raked_pts, function(r) {
 # Confirm that no weight is outside of 0.2-5
 pts_weight_summary
 
-#write.csv(pts_weight_summary,"~/TBCS/Trends/2024-2026/Results/sampleweights_spatial.csv", row.names = FALSE)
+#write.csv(pts_weight_summary,"C:/Users/~/TBCS/Trends/2024-2026/Results/sampleweights_spatial.csv", row.names = FALSE)
 
 
 
@@ -1749,7 +1749,7 @@ spatial_analysis_report <- spatial_analysis %>%
     `Change p (adj.)`                 = round(change_p_adj, 3),
     `Change pattern`                  = change_pattern)
 
-#write.csv(spatial_analysis_report, "~/TBCS/Trends/2024-2026/Results/spatialresults.csv", row.names = FALSE)
+#write.csv(spatial_analysis_report, "C:/Users/~/TBCS/Trends/2024-2026/Results/spatialresults.csv", row.names = FALSE)
 
 
 
@@ -1943,8 +1943,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_NRELATEDNESS.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_NRELATEDNESS.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 
@@ -1985,8 +1984,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_ENVIRON.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_PRIORITY_ENVIRON.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 
@@ -2027,8 +2025,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_ECONOMY.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_PRIORITY_ECONOMY.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 ######### * -- Infrastructure priorities ######### 
@@ -2068,8 +2065,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_INFRAST.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_PRIORITY_INFRAST.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 ######### * -- Social services priorities ######### 
@@ -2109,8 +2105,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_PRIORITY_SOCSERV.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_PRIORITY_SOCSERV.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 
@@ -2147,8 +2142,7 @@ map_priorities <- ggplot() +
         legend.key.width = unit(2, "cm"))
 
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_priorities.png", map_priorities,
-       width = 6.5, height = 9, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_priorities.png", map_priorities, width = 6.5, height = 9, dpi = save_dpi, bg = "white")
 
 
 
@@ -2189,8 +2183,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_JUSTICE.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_JUSTICE.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 ######### * -- Climate change threat ######### 
@@ -2230,8 +2223,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_ATTITUDE_CCTHRT.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_ATTITUDE_CCTHRT.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 ######### * -- Satisfaction with outdoor opportunities ######### 
@@ -2271,8 +2263,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_ATTITUDE_OPPSAT.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_ATTITUDE_OPPSAT.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 
@@ -2313,8 +2304,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_ACTIVE_AVG.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_ACTIVE_AVG.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 
@@ -2355,8 +2345,7 @@ map_change <- ggplot() +
 
 map_panel <- map_pooled | map_change
 
-ggsave("~/TBCS/Trends/2024-2026/Results/map_FERTLZ_SUMMER.png", map_panel,
-       width = save_width, height = save_height, dpi = save_dpi, bg = "white")
+#ggsave("C:/Users/~/TBCS/Trends/2024-2026/Results/map_FERTLZ_SUMMER.png", map_panel, width = save_width, height = save_height, dpi = save_dpi, bg = "white")
 
 
 
